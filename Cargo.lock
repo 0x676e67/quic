@@ -2117,7 +2117,7 @@ dependencies = [
 
 [[package]]
 name = "quic-udp"
-version = "0.1.0"
+version = "0.6.3"
 dependencies = [
  "cfg_aliases",
  "criterion",

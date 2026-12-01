@@ -77,7 +77,7 @@ smol = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tracing =  { workspace = true }
 tokio = { workspace = true }
-udp = { package = "quic-udp", path = "../quic-udp", version = "0.1.0", default-features = false, features = ["tracing"] }
+udp = { package = "quic-udp", path = "../quic-udp", version = "0.6.3", default-features = false, features = ["tracing"] }
 
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
 socket2 = { workspace = true }
