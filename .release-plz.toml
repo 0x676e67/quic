@@ -7,9 +7,7 @@ changelog_config = "./.cliff.toml"
 release_always = false
 # One release represents the whole workspace: a single `vX.Y.Z` tag and a single
 # GitHub release, rather than one of each per published crate. Both are attached
-# to `quic` below, because a workspace-level tag name would collide across the
-# two crates; `quic-proto` is still published, it just does not carry a tag or a
-# release of its own.
+# to `quic` below. The workspace also publishes `quic-proto` and `quic-udp`.
 git_tag_enable = false
 git_release_enable = false
 
