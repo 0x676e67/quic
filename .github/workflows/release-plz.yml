@@ -31,11 +31,11 @@ jobs:
       # the workspace one crate at a time. A manifest error found partway
       # through leaves the earlier crate published at the new version and the
       # other behind, which can only be resolved by burning another version.
-      # Package both publishable crates first so that class of error fails the
+      # Package all three publishable crates first so that class of error fails the
       # job before anything is uploaded. Sibling versions resolve from the
-      # workspace here, so this works even though neither is published yet.
+      # workspace here, including the UDP crate before its first publication.
       - name: Verify publishable crates
-        run: cargo package -p quic -p quic-proto --no-verify --locked
+        run: cargo package -p quic-udp -p quic-proto -p quic --no-verify --locked
       - name: Run release-plz
         id: release-plz
         uses: release-plz/action@v0.5

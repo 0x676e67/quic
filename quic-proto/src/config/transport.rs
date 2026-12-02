@@ -370,7 +370,7 @@ impl TransportConfig {
     ///
     /// GSO dramatically reduces CPU consumption when sending large numbers of packets with the same
     /// headers, such as when transmitting bulk data on a connection. However, it is not supported
-    /// by all network interface drivers or packet inspection tools. `quinn-udp` will attempt to
+    /// by all network interface drivers or packet inspection tools. `quic-udp` will attempt to
     /// disable GSO automatically when unavailable, but this can lead to spurious packet loss at
     /// startup, temporarily degrading performance.
     pub fn enable_segmentation_offload(&mut self, enabled: bool) -> &mut Self {

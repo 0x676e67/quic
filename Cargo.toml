@@ -1,6 +1,6 @@
 [workspace]
-members = ["quic", "quic-proto", "bench", "perf", "fuzz"]
-default-members = ["quic", "quic-proto", "bench", "perf"]
+members = ["quic", "quic-proto", "quic-udp", "bench", "perf", "fuzz"]
+default-members = ["quic", "quic-proto", "quic-udp", "bench", "perf"]
 resolver = "2"
 
 [workspace.package]

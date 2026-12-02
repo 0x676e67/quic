@@ -37,7 +37,7 @@ jobs:
             echo "===== freebsd-version ====="
             freebsd-version
 
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress
+            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked -p quic-udp --benches
 
   test-solaris:
     name: test on solaris
@@ -62,7 +62,7 @@ jobs:
             export PATH=$HOME/.rust_solaris/bin:$PATH
             # Workaround for https://github.com/quinn-rs/quinn/issues/2218
             export CARGO_HTTP_MULTIPLEXING=false
-            cargo build --locked --all-targets
+            cargo build --locked --all-targets && cargo test --locked -p quic-udp --benches
 
   test-illumos:
     name: test on illumos
@@ -80,7 +80,22 @@ jobs:
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           run: |
             . "$HOME/.cargo/env"
-            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress
+            cargo build --locked --all-targets && cargo test --locked && cargo test --locked -- --ignored stress && cargo test --locked -p quic-udp --benches
+
+  test-musl:
+    name: test on musl
+    runs-on: ubuntu-latest
+    env:
+      # Use the target-prefixed compiler supplied by musl-tools.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p quic-udp --target x86_64-unknown-linux-musl
 
   test:
     strategy:
@@ -103,7 +118,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --all-targets
       - run: cargo test --locked
+      - run: cargo test --locked -p quic-udp --features fast-apple-datapath
+        if: ${{ runner.os == 'macOS' }}
       - run: cargo test --locked -- --ignored stress
+      - run: cargo test --locked -p quic-udp --benches
+      - run: cargo test --locked -p quic-udp --benches --features fast-apple-datapath
+        if: ${{ runner.os == 'macOS' }}
       - name: check fuzz targets
         run: cargo check --locked --all-targets
         working-directory: fuzz
@@ -154,7 +174,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: rustup target add wasm32-unknown-unknown
+      - run: rustup target add wasm32-unknown-unknown wasm32-wasip2
       - uses: actions/setup-node@v7
         with:
           node-version: 20
@@ -164,6 +184,11 @@ jobs:
 
       - run: cargo check --locked -p quic-proto --target wasm32-unknown-unknown --no-default-features
       - run: cargo test --locked -p quic-proto --target wasm32-unknown-unknown --no-run
+      - run: cargo check --locked -p quic-udp --target wasm32-unknown-unknown --no-default-features --features tracing,log
+      # WASIp2 provides real sockets, so exercise the WASI backend with network access.
+      - run: cargo test --locked -p quic-udp --target wasm32-wasip2 --tests
+        env:
+          CARGO_TARGET_WASM32_WASIP2_RUNNER: wasmtime run -S inherit-network
       - run: cargo rustc --locked -p quic --target wasm32-unknown-unknown --no-default-features --features=tracing-log,platform-verifier,rustls-ring --crate-type=cdylib
 
       # If the Wasm file contains any 'import "env"' declarations, then
@@ -186,7 +211,16 @@ jobs:
       # Note that we must also update the README when changing the MSRV
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --lib --all-features -p quic-proto -p quic
+      - run: cargo check --locked --lib --all-features -p quic-udp -p quic-proto -p quic
+
+  package:
+    name: package published crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo package --locked -p quic-udp -p quic-proto -p quic
 
   lint:
     runs-on: ubuntu-latest
@@ -301,3 +335,27 @@ jobs:
           go-version: ">=1.22.0"
       - uses: taiki-e/install-action@cargo-hack
       - run: cargo hack check --feature-powerset --depth 3 --optional-deps --no-dev-deps --ignore-private --skip "${{env.SKIP_FEATURES}}"
+
+  miri:
+    name: test cmsg under Miri (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            flags: -Zmiri-strict-provenance
+          - os: macos-latest
+            flags: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@v2
+      # Socket-free tests check pointer handling in the cmsg and error-queue helpers.
+      - run: cargo miri test --locked -p quic-udp --lib -- cmsg::tests linux::tests
+        env:
+          MIRIFLAGS: ${{ matrix.flags }}
+      - run: cargo miri test --locked -p quic-udp --lib -- cmsg::tests linux::tests
+        env:
+          MIRIFLAGS: ${{ matrix.flags }} -Zmiri-tree-borrows
