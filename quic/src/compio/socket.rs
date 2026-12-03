@@ -63,10 +63,9 @@ const CMSG_LEN: usize = 128;
 const MIN_SAFE_SNDBUF: usize = u16::MAX as usize + CMSG_LEN;
 
 #[cfg(any(linux_all, test))]
-// Linux rejects oversized UDP_SEGMENT send buffers before segmentation. Reserve the UDP header
-// within the protocol's 16-bit length space as a conservative upper bound for each GSO batch.
-// https://github.com/torvalds/linux/blob/ffc253263a1375a65fa6c9f62a893e9767fbebfa/net/ipv4/udp.c#L1059
-const MAX_GSO_PAYLOAD: usize = u16::MAX as usize - 8;
+// Linux checks the whole batch against the IPv4 UDP payload limit before segmentation.
+// https://github.com/torvalds/linux/blob/ffc253263a1375a65fa6c9f62a893e9767fbebfa/tools/testing/selftests/net/udpgso.c#L124-L137
+const MAX_GSO_PAYLOAD: usize = 65_507;
 
 #[cfg(any(linux_all, test))]
 fn constrain_gso_segments(max_segments: usize, segment_size: usize) -> usize {
@@ -830,6 +829,7 @@ mod tests {
     #[test]
     fn send_size_limits_prevent_impossible_operations() {
         assert_eq!(constrain_gso_segments(32, 1200), 10);
+        assert_eq!(constrain_gso_segments(32, 8190), 7);
         assert_eq!(constrain_gso_segments(32, 8192), 7);
         assert_eq!(constrain_gso_segments(32, usize::MAX), 1);
 
