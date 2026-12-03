@@ -72,6 +72,8 @@ pub use proto::{
 pub use proto::{QlogConfig, QlogStream};
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
 pub use rustls;
+/// UDP socket types for custom runtimes. Use the types from this module when implementing
+/// [`AsyncUdpSocket`] or [`UdpSender`].
 pub use udp;
 
 pub use crate::connection::{

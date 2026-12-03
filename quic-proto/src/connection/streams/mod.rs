@@ -15,9 +15,8 @@ use recv::Recv;
 pub use recv::{Chunks, ReadError, ReadableError};
 
 mod send;
-pub(crate) use send::{ByteSlice, BytesArray};
-use send::{BytesSource, Send, SendState};
 pub use send::{FinishError, WriteError, Written};
+use send::{Send, SendState};
 
 mod state;
 use state::StreamsBlocked;
@@ -187,6 +186,31 @@ impl RecvStream<'_> {
 
         Ok(Some(code))
     }
+
+    /// Override [`TransportConfig::stream_receive_window()`] for this stream
+    ///
+    /// Useful when streams on the same connection have different flow control needs, such as
+    /// raising the window on a large transfer for higher throughput without letting other streams
+    /// buffer as much, or lowering it (down to `0`) to throttle or pause a stream that the
+    /// application is not ready to read from yet.
+    ///
+    /// Lowering the window does not retract credit already advertised to the peer, so data up to
+    /// that limit may still arrive, and no new credit is issued until reads consume the excess.
+    ///
+    /// [`TransportConfig::stream_receive_window()`]: crate::TransportConfig::stream_receive_window
+    pub fn set_window(&mut self, window: VarInt) -> Result<(), ClosedStream> {
+        let hash_map::Entry::Occupied(mut entry) = self.state.recv.entry(self.id) else {
+            return Err(ClosedStream { _private: () });
+        };
+        let stream = get_or_insert_recv(entry.get_mut(), self.state.stream_receive_window);
+        if stream.stopped {
+            return Err(ClosedStream { _private: () });
+        }
+        if stream.set_window(window.into()).should_transmit() {
+            self.pending.max_stream_data.insert(self.id);
+        }
+        Ok(())
+    }
 }
 
 /// Access to streams
@@ -218,7 +242,9 @@ impl<'a> SendStream<'a> {
     ///
     /// Returns the number of bytes successfully written.
     pub fn write(&mut self, data: &[u8]) -> Result<usize, WriteError> {
-        Ok(self.write_source(&mut ByteSlice::from_slice(data))?.bytes)
+        let prefix_len = self.write_limit_or_mark_blocked()?.min(data.len());
+        self.write_immediate(Bytes::copy_from_slice(&data[..prefix_len]));
+        Ok(prefix_len)
     }
 
     /// Send data on the given stream
@@ -228,35 +254,83 @@ impl<'a> SendStream<'a> {
     /// [`Written::chunks`] will not count this chunk as fully written. However
     /// the chunk will be advanced and contain only non-written data after the call.
     pub fn write_chunks(&mut self, data: &mut [Bytes]) -> Result<Written, WriteError> {
-        self.write_source(&mut BytesArray::from_chunks(data))
+        let write_limit = self.write_limit_or_mark_blocked()?;
+        let mut written = Written::default();
+        for chunk in data {
+            let prefix = chunk.split_to(chunk.len().min(write_limit - written.bytes));
+            written.bytes += prefix.len();
+            debug_assert!(written.bytes <= write_limit);
+            self.write_immediate(prefix);
+
+            if chunk.is_empty() {
+                written.chunks += 1;
+            } else {
+                break;
+            }
+        }
+        Ok(written)
     }
 
-    fn write_source<B: BytesSource>(&mut self, source: &mut B) -> Result<Written, WriteError> {
-        if self.conn_state.is_closed() {
-            trace!(%self.id, "write blocked; connection draining");
+    /// Get a non-zero [`write_limit()`][1] value, or call [`mark_blocked()`][2] and return
+    /// [`WriteError::Blocked`]
+    ///
+    /// [1]: Self::write_limit
+    /// [2]: Self::mark_blocked
+    fn write_limit_or_mark_blocked(&mut self) -> Result<usize, WriteError> {
+        let limit = self.write_limit()?;
+        if limit == 0 {
+            self.mark_blocked();
             return Err(WriteError::Blocked);
         }
+        Ok(limit)
+    }
 
-        let limit = self.state.write_limit();
+    /// Get how many bytes could be written immediately
+    ///
+    /// Always returns `Ok(0)` if blocked, never returns `WriteError::Blocked`.
+    fn write_limit(&self) -> Result<usize, WriteError> {
+        if self.conn_state.is_closed() {
+            return Ok(0);
+        }
+
+        let connection_limit = self.state.write_limit();
+        let stream_limit = match self.state.send.get(&self.id) {
+            None => return Err(WriteError::ClosedStream),
+            Some(Some(stream)) => stream.write_limit()?,
+            Some(None) => self.state.max_send_data(self.id).into(),
+        };
+        Ok(connection_limit.min(stream_limit) as usize)
+    }
+
+    /// Ensure that a [`StreamEvent::Writable`] event is emitted once [`write_limit`][2]
+    /// transitions from `Ok(0)` to a non-zero value
+    ///
+    /// It is invalid to call this if `self.write_limit() != Ok(0)`.
+    ///
+    /// [2]: Self::write_limit
+    fn mark_blocked(&mut self) {
+        debug_assert_eq!(
+            self.write_limit(),
+            Ok(0),
+            "Called mark_blocked when write_limit is not Ok(0)"
+        );
+
+        if self.conn_state.is_closed() {
+            trace!(%self.id, "write blocked; connection draining");
+            return;
+        }
+
+        let connection_limit = self.state.write_limit();
 
         let max_send_data = self.state.max_send_data(self.id);
-
         let stream = self
             .state
             .send
             .get_mut(&self.id)
-            .ok_or(WriteError::ClosedStream)?
+            .unwrap() // Unwrap safety: write_limit() would have returned Err(ClosedStream)
             .get_or_insert_with(|| Send::new(max_send_data));
 
-        // Terminal stream state must remain observable without connection credit.
-        if !stream.is_writable() {
-            return Err(WriteError::ClosedStream);
-        }
-        if let Some(error_code) = stream.stop_reason {
-            return Err(WriteError::Stopped(error_code));
-        }
-
-        if limit == 0 {
+        if connection_limit == 0 {
             trace!(
                 stream = %self.id, max_data = self.state.max_data, data_sent = self.state.data_sent,
                 "write blocked by connection-level flow control or send window"
@@ -272,28 +346,42 @@ impl<'a> SendStream<'a> {
                 self.state.data_blocked_limit = Some(self.state.max_data);
                 self.pending.data_blocked = true;
             }
-            return Err(WriteError::Blocked);
+        } else if stream.data_blocked_limit != Some(stream.max_data) {
+            stream.data_blocked_limit = Some(stream.max_data);
+            self.pending.stream_data_blocked.insert(self.id);
         }
+    }
+
+    /// Immediately write the entirety of `chunk` on the given stream, which must fit within
+    /// `write_limit`
+    ///
+    /// It is invalid to call this if `self.write_limit()` is `Err` or less than `chunk.len()`.
+    fn write_immediate(&mut self, chunk: Bytes) {
+        if chunk.is_empty() {
+            return;
+        }
+        debug_assert!(
+            self.write_limit()
+                .is_ok_and(|write_limit| write_limit >= chunk.len()),
+            "Called write_immediate when write_limit is Err or less than chunk.len()"
+        );
+
+        let max_send_data = self.state.max_send_data(self.id);
+        let stream = self
+            .state
+            .send
+            .get_mut(&self.id)
+            .unwrap() // Unwrap safety: write_limit() would have returned Err(ClosedStream)
+            .get_or_insert_with(|| Send::new(max_send_data));
 
         let was_pending = stream.is_pending();
-        let written = match stream.write(source, limit) {
-            Ok(written) => written,
-            Err(WriteError::Blocked) => {
-                if stream.data_blocked_limit != Some(stream.max_data) {
-                    stream.data_blocked_limit = Some(stream.max_data);
-                    self.pending.stream_data_blocked.insert(self.id);
-                }
-                return Err(WriteError::Blocked);
-            }
-            Err(e) => return Err(e),
-        };
-        self.state.data_sent += written.bytes as u64;
-        self.state.buffered_data += written.bytes as u64;
-        trace!(stream = %self.id, "wrote {} bytes", written.bytes);
+        self.state.data_sent += chunk.len() as u64;
+        self.state.buffered_data += chunk.len() as u64;
+        trace!(stream = %self.id, "wrote {} bytes", chunk.len());
+        stream.pending.write(chunk);
         if !was_pending {
             self.state.pending.push_pending(self.id, stream.priority);
         }
-        Ok(written)
     }
 
     /// Check if this stream was stopped, get the reason if it was

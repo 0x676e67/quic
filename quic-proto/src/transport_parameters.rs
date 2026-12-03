@@ -747,11 +747,19 @@ impl TransportParameters {
                     }
                     params.max_datagram_frame_size = Some(r.get()?);
                 }
-                TransportParameterId::GreaseQuicBit => match len {
-                    0 => params.grease_quic_bit = true,
-                    _ => return Err(Error::Malformed),
-                },
-                TransportParameterId::MinAckDelayDraft07 => params.min_ack_delay = Some(r.get()?),
+                // RFC 9000 §7.4: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.4
+                TransportParameterId::GreaseQuicBit => {
+                    if len != 0 || params.grease_quic_bit {
+                        return Err(Error::Malformed);
+                    }
+                    params.grease_quic_bit = true;
+                }
+                TransportParameterId::MinAckDelayDraft07 => {
+                    if params.min_ack_delay.is_some() {
+                        return Err(Error::Malformed);
+                    }
+                    params.min_ack_delay = Some(r.get()?);
+                }
                 TransportParameterId::InitialRtt => {
                     let value = r.get::<VarInt>()?;
                     if side.is_client() || params.initial_rtt_tp.is_some() {
@@ -1242,6 +1250,34 @@ mod test {
         buf.write(VarInt::from_u32(0));
         buf.write_var(TransportParameterId::DisableActiveMigration as u64);
         buf.write_var(0);
+        assert_eq!(
+            TransportParameters::read(Side::Server, &mut buf.as_slice()),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn read_duplicate_grease_quic_bit() {
+        let mut buf = Vec::new();
+        buf.write_var(TransportParameterId::GreaseQuicBit as u64);
+        buf.write_var(0);
+        buf.write_var(TransportParameterId::GreaseQuicBit as u64);
+        buf.write_var(0);
+        assert_eq!(
+            TransportParameters::read(Side::Server, &mut buf.as_slice()),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn read_duplicate_min_ack_delay() {
+        let mut buf = Vec::new();
+        buf.write_var(TransportParameterId::MinAckDelayDraft07 as u64);
+        buf.write_var(1);
+        buf.write(VarInt::from_u32(1));
+        buf.write_var(TransportParameterId::MinAckDelayDraft07 as u64);
+        buf.write_var(1);
+        buf.write(VarInt::from_u32(2));
         assert_eq!(
             TransportParameters::read(Side::Server, &mut buf.as_slice()),
             Err(Error::Malformed)

@@ -7,9 +7,7 @@ changelog_config = "./.cliff.toml"
 release_always = false
 # One release represents the whole workspace: a single `vX.Y.Z` tag and a single
 # GitHub release, rather than one of each per published crate. Both are attached
-# to `quic` below, because a workspace-level tag name would collide across the
-# two crates; `quic-proto` is still published, it just does not carry a tag or a
-# release of its own.
+# to `quic` below. Release-plz also publishes `quic-proto`.
 git_tag_enable = false
 git_release_enable = false
 
@@ -25,3 +23,8 @@ git_release_name = "v{{ version }}"
 # in-repository record.
 git_release_body = ""
 git_release_generate_notes = true
+
+[[package]]
+name = "quic-udp"
+# This crate follows Quinn's UDP version and is published separately.
+release = false
