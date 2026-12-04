@@ -610,11 +610,19 @@ impl Socket {
                     };
                     builder.push(libc::IPPROTO_IP, libc::IP_PKTINFO, &pktinfo)?;
                 }
-                #[cfg(any(bsd, solarish, apple))]
+                #[cfg(apple)]
+                {
+                    // compio-io has no Darwin in_pktinfo codec. Only the source address is set.
+                    const SPEC_DST: usize = std::mem::offset_of!(libc::in_pktinfo, ipi_spec_dst);
+                    let mut pktinfo = [0_u8; size_of::<libc::in_pktinfo>()];
+                    pktinfo[SPEC_DST..SPEC_DST + 4].copy_from_slice(&addr.to_ne_bytes());
+                    builder.push(libc::IPPROTO_IP, libc::IP_PKTINFO, &pktinfo)?;
+                }
+                #[cfg(any(bsd, solarish))]
                 {
                     #[cfg(freebsd)]
                     let encode_src_ip_v4 = self.encode_src_ip_v4;
-                    #[cfg(any(non_freebsd, solarish, apple))]
+                    #[cfg(any(non_freebsd, solarish))]
                     let encode_src_ip_v4 = true;
 
                     if encode_src_ip_v4 {
@@ -854,6 +862,30 @@ mod tests {
 
         let fallback = socket.construct_control_message(&transmit, true).unwrap();
         assert!(fallback.is_empty());
+    }
+
+    #[cfg(apple)]
+    #[compio_macros::test]
+    async fn ipv4_source_address_uses_pktinfo() {
+        let socket = Socket::new(UdpSocket::bind("0.0.0.0:0").await.unwrap()).unwrap();
+        let source = Ipv4Addr::new(192, 0, 2, 1);
+        let transmit = Transmit {
+            destination: "127.0.0.1:443".parse().unwrap(),
+            ecn: None,
+            size: 1,
+            segment_size: None,
+            src_ip: Some(source.into()),
+        };
+        let control = socket.construct_control_message(&transmit, false).unwrap();
+        // SAFETY: the builder initialized the control messages in the aligned ancillary buffer.
+        let pktinfo = unsafe { AncillaryIter::new(&control) }
+            .find(|msg| msg.level() == libc::IPPROTO_IP && msg.ty() == libc::IP_PKTINFO)
+            .expect("missing IPv4 source address");
+        // Darwin's in_pktinfo contains ipi_ifindex, ipi_spec_dst, and ipi_addr, in that order.
+        assert_eq!(
+            pktinfo.data::<[u32; 3]>().unwrap(),
+            [0, u32::from_ne_bytes(source.octets()), 0]
+        );
     }
 
     #[test]
