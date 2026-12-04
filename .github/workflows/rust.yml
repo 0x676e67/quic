@@ -145,6 +145,11 @@ jobs:
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic-proto/Cargo.toml --no-default-features --features rustls-aws-lc-rs-fips
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic/Cargo.toml --no-default-features --features rustls-aws-lc-rs-fips,runtime-tokio
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic/Cargo.toml --no-default-features --features rustls-aws-lc-rs-fips,__rustls-post-quantum-test,runtime-tokio
+      # Exercise missing and incompatible process-wide Rustls providers in separate test binaries.
+      - run: >-
+          cargo test --locked -p quic --no-default-features
+          --features rustls-ring,rustls-aws-lc-rs,runtime-compio-polling
+          --test compio_provider --test compio_invalid_provider
 
   test-btls:
     runs-on: ubuntu-latest
@@ -157,6 +162,7 @@ jobs:
       # Prevent feature unification from selecting rustls/*ring* as the crypto provider
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic-proto/Cargo.toml --no-default-features --features btls
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic/Cargo.toml --no-default-features --features btls,runtime-tokio
+      - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic/Cargo.toml --no-default-features --features btls,runtime-compio-polling --test compio_btls
       # Interoperability with rustls, which needs both backends.
       - run: RUST_BACKTRACE=1 cargo test --locked --manifest-path quic/Cargo.toml --no-default-features --features btls,rustls-ring,runtime-tokio --test btls_rustls
       # The lint job only sees the default features, which leave the btls backend out.
@@ -211,7 +217,49 @@ jobs:
       # Note that we must also update the README when changing the MSRV
       - uses: dtolnay/rust-toolchain@1.88.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --lib --all-features -p quic-udp -p quic-proto -p quic
+      - run: cargo check --locked --lib --all-features -p quic-udp -p quic-proto
+      # Compio dependencies require newer Rust. Check all other quic features at the MSRV.
+      - run: >-
+          cargo check --locked --lib -p quic --no-default-features --features
+          "__rustls-post-quantum-test aws-lc-rs aws-lc-rs-fips bloom btls btls-prefix-symbols
+          futures-io lock_tracking platform-verifier qlog ring runtime-smol runtime-tokio rustls
+          rustls-aws-lc-rs rustls-aws-lc-rs-fips rustls-log rustls-ring tracing-log"
+
+  msrv-compio:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+      - run: >-
+          cargo check --locked -p quic --lib
+          --features runtime-compio-polling,runtime-compio-sync,futures-io,native-certs,webpki-roots,windows-gro
+
+  test-compio:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Enable the polling fallback for Linux runners that cannot use io_uring.
+      - run: >-
+          cargo test --locked -p quic --features runtime-compio-polling,futures-io
+          --lib compio::
+      - run: cargo test --locked -p quic --features runtime-compio-polling,futures-io --test compio
+      - run: >-
+          cargo test --locked -p quic --features runtime-compio-polling,runtime-compio-sync
+          --lib compio::
+      - run: >-
+          cargo test --locked -p quic --features runtime-compio-polling,runtime-compio-sync,futures-io
+          --test compio
 
   package:
     name: package published crates
