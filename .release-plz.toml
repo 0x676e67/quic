@@ -13,6 +13,19 @@ git_release_enable = false
 
 [[package]]
 name = "quic"
+# The btls backend needs a workspace patch until its QUIC APIs reach crates.io.
+# Check the other feature APIs when preparing the PR and verify btls at publish time.
+semver_check_features = [[
+    "default",
+    "futures-io",
+    "lock_tracking",
+    "qlog",
+    "runtime-smol",
+    "rustls-aws-lc-rs",
+    "rustls-aws-lc-rs-fips",
+    "rustls-log",
+]]
+publish_features = ["btls"]
 git_tag_enable = true
 git_tag_name = "v{{ version }}"
 git_release_enable = true
@@ -23,6 +36,19 @@ git_release_name = "v{{ version }}"
 # in-repository record.
 git_release_body = ""
 git_release_generate_notes = true
+
+[[package]]
+name = "quic-proto"
+semver_check_features = [[
+    "arbitrary",
+    "default",
+    "platform-verifier",
+    "qlog",
+    "rustls-aws-lc-rs",
+    "rustls-aws-lc-rs-fips",
+    "rustls-log",
+]]
+publish_features = ["btls"]
 
 [[package]]
 name = "quic-udp"
