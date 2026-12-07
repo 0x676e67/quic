@@ -44,6 +44,7 @@ semver_check_features = [[
     "default",
     "platform-verifier",
     "qlog",
+    "rustls",
     "rustls-aws-lc-rs",
     "rustls-aws-lc-rs-fips",
     "rustls-log",
