@@ -629,9 +629,11 @@ pub struct Endpoint {
 impl Endpoint {
     /// Create a QUIC endpoint.
     ///
-    /// The endpoint takes ownership of `socket`. Drop any other [`UdpSocket`] clones that share
-    /// the same underlying socket before calling [`shutdown`](Self::shutdown), because they keep
-    /// that socket open independently of the endpoint.
+    /// The endpoint takes ownership of `socket`. On Linux, Android, and Windows it clears the
+    /// default UDP segment size so that only explicitly batched sends are segmented.
+    ///
+    /// Drop any other [`UdpSocket`] clones that share the same underlying socket before calling
+    /// [`shutdown`](Self::shutdown), because they keep that socket open independently of the endpoint.
     pub fn new(
         socket: UdpSocket,
         config: EndpointConfig,

@@ -167,30 +167,6 @@ fn should_encode_ecn(
     }
 }
 
-#[cfg(linux_all)]
-#[inline]
-fn max_gso_segments(socket: &UdpSocket) -> io::Result<usize> {
-    // SAFETY: UDP_SEGMENT is queried with the `c_int` representation required by Linux.
-    unsafe {
-        socket.get_socket_option::<libc::c_int>(libc::SOL_UDP, libc::UDP_SEGMENT)?;
-    }
-    Ok(32)
-}
-#[cfg(windows)]
-#[inline]
-fn max_gso_segments(socket: &UdpSocket) -> io::Result<usize> {
-    // SAFETY: UDP_SEND_MSG_SIZE is queried with the `i32` representation required by Winsock.
-    unsafe {
-        socket.get_socket_option::<i32>(WinSock::IPPROTO_UDP, WinSock::UDP_SEND_MSG_SIZE)?;
-    }
-    Ok(512)
-}
-#[cfg(not(any(linux_all, windows)))]
-#[inline]
-fn max_gso_segments(_socket: &UdpSocket) -> io::Result<usize> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
-}
-
 #[inline]
 fn error_is_unsupported(e: &io::Error) -> bool {
     if matches!(
@@ -468,8 +444,22 @@ impl Socket {
             max_gro_segments = 64;
         }
 
-        // GSO
-        let max_gso_segments = max_gso_segments(&socket).unwrap_or(1);
+        // Clear any inherited segment size so only sends with a GSO control message are split.
+        #[allow(unused_mut)]
+        let mut max_gso_segments = 1;
+        #[cfg(linux_all)]
+        if set_socket_option!(socket, libc::SOL_UDP, libc::UDP_SEGMENT, &0) {
+            max_gso_segments = 32;
+        }
+        #[cfg(windows)]
+        if set_socket_option!(
+            socket,
+            WinSock::IPPROTO_UDP,
+            WinSock::UDP_SEND_MSG_SIZE,
+            &0u32,
+        ) {
+            max_gso_segments = 512;
+        }
 
         #[cfg(apple)]
         let send_buffer_size = {
@@ -1117,6 +1107,45 @@ mod tests {
             };
             test_send_recv(passive.clone(), active.clone(), content, transmit).await;
         }
+    }
+
+    #[cfg(any(linux_all, windows))]
+    #[compio_macros::test]
+    async fn inherited_gso_size_does_not_split_single_datagrams() -> io::Result<()> {
+        use std::time::Duration;
+
+        let sender = UdpSocket::bind("127.0.0.1:0").await?;
+        #[cfg(linux_all)]
+        let supported = set_socket_option!(sender, libc::SOL_UDP, libc::UDP_SEGMENT, &1000);
+        #[cfg(windows)]
+        let supported = set_socket_option!(
+            sender,
+            WinSock::IPPROTO_UDP,
+            WinSock::UDP_SEND_MSG_SIZE,
+            &1000u32,
+        );
+        if !supported {
+            return Ok(());
+        }
+
+        let sender = Socket::new(sender)?;
+        assert!(sender.max_gso_segments(1200) > 1);
+        let receiver = UdpSocket::bind("127.0.0.1:0").await?;
+        let transmit = Transmit {
+            destination: receiver.local_addr()?,
+            ecn: None,
+            size: 1200,
+            segment_size: None,
+            src_ip: None,
+        };
+        sender.send([0; 1200], &transmit).await.unwrap();
+        let ((len, _), _) =
+            compio_runtime::time::timeout(Duration::from_secs(2), receiver.recv_from([0; 1200]))
+                .await
+                .expect("no UDP datagram received")
+                .unwrap();
+        assert_eq!(len, 1200);
+        Ok(())
     }
 
     #[compio_macros::test]
