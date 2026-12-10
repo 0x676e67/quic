@@ -247,6 +247,52 @@ impl ConnectionInner {
         }
     }
 
+    fn process_events(
+        &self,
+        events: impl IntoIterator<Item = ConnectionEvent>,
+    ) -> (MutexGuard<'_, ConnectionState>, Option<ConnectionError>) {
+        let mut state = self.state();
+        let mut endpoint_failure = None;
+        let process = || {
+            for event in events {
+                match event {
+                    ConnectionEvent::Close(error_code, reason) => {
+                        state.close(error_code, reason, &self.notifications);
+                        self.closed.notify_waiters();
+                    }
+                    ConnectionEvent::EndpointFailed(reason) => endpoint_failure = Some(reason),
+                    ConnectionEvent::Proto(event) => state.conn.handle_event(event),
+                }
+            }
+        };
+        // Catch while the guard remains outside the unwind so driver cleanup can
+        // reacquire this lock instead of aborting on a poisoned mutex.
+        #[cfg(feature = "runtime-compio-sync")]
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(process)) {
+            state.terminate(ConnectionError::endpoint_stopped(), &self.notifications);
+            self.closed.notify_waiters();
+            drop(state);
+            resume_unwind(payload);
+        }
+        #[cfg(not(feature = "runtime-compio-sync"))]
+        process();
+        (state, endpoint_failure)
+    }
+
+    fn handle_timeout(
+        &self,
+        now: Instant,
+    ) -> (MutexGuard<'_, ConnectionState>, Option<ConnectionError>) {
+        // An earlier packet can move the idle deadline, even beyond the first batch.
+        // Limit this pass to the events already queued when the timer fired.
+        let queued = self.events_rx.len();
+        let (mut state, failure) = self.process_events(self.events_rx.try_iter().take(queued));
+        if failure.is_none() {
+            state.conn.handle_timeout(now);
+        }
+        (state, failure)
+    }
+
     async fn run(&self) {
         let mut poller = stream::poll_fn(|cx| {
             let mut state = self.state();
@@ -270,53 +316,22 @@ impl ConnectionInner {
         let mut datagrams_since_yield = 0;
 
         loop {
-            let mut endpoint_failure = None;
-            let mut state = select! {
-                _ = poller.select_next_some() => self.state(),
+            let (mut state, endpoint_failure) = select! {
+                _ = poller.select_next_some() => (self.state(), None),
                 _ = timer => {
                     timer.reset(None);
-                    let mut state = self.state();
-                    state.conn.handle_timeout(Instant::now());
-                    state
+                    self.handle_timeout(Instant::now())
                 }
                 events = event_stream.next().fuse() => {
-                    let mut state = self.state();
                     let Some(events) = events else {
+                        let mut state = self.state();
                         if state.error.is_none() {
                             state.terminate(ConnectionError::endpoint_stopped(), &self.notifications);
                             self.closed.notify_waiters();
                         }
                         break;
                     };
-                    let process_events = || {
-                        for event in events {
-                            match event {
-                                ConnectionEvent::Close(error_code, reason) => {
-                                    state.close(error_code, reason, &self.notifications);
-                                    self.closed.notify_waiters();
-                                }
-                                ConnectionEvent::EndpointFailed(reason) => {
-                                    endpoint_failure = Some(reason)
-                                }
-                                ConnectionEvent::Proto(event) => state.conn.handle_event(event),
-                            }
-                        }
-                    };
-                    // Catch while the guard remains outside the unwind so driver cleanup can
-                    // reacquire this lock instead of aborting on a poisoned mutex.
-                    #[cfg(feature = "runtime-compio-sync")]
-                    if let Err(payload) = catch_unwind(AssertUnwindSafe(process_events)) {
-                        state.terminate(
-                            ConnectionError::endpoint_stopped(),
-                            &self.notifications,
-                        );
-                        self.closed.notify_waiters();
-                        drop(state);
-                        resume_unwind(payload);
-                    }
-                    #[cfg(not(feature = "runtime-compio-sync"))]
-                    process_events();
-                    state
+                    self.process_events(events)
                 },
                 (BufResult(result, buf), datagrams) = transmit_fut => {
                     if let Err(error) = result {
@@ -334,7 +349,7 @@ impl ConnectionInner {
                     let mut buf: Vec<_> = buf;
                     buf.clear();
                     send_buf = Some(buf);
-                    self.state()
+                    (self.state(), None)
                 },
             };
 
@@ -1268,13 +1283,86 @@ pub enum OpenStreamError {
 
 #[cfg(all(test, feature = "rustls-ring"))]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
+    use compio_net::UdpSocket;
     use compio_runtime::time::{sleep, timeout};
     use futures_util::join;
+    use proto::DatagramEvent;
 
-    use super::ConnectionError;
+    use super::{ConnectionError, ConnectionEvent, ConnectionInner, Socket};
     use crate::compio::{ClientBuilder, ServerBuilder};
+
+    #[compio_macros::test]
+    async fn queued_response_precedes_idle_timeout() {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert = cert.der().clone();
+        let key = signing_key.serialize_der().try_into().unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.clone()).unwrap();
+        let server_config = proto::ServerConfig::with_single_cert(vec![cert], key).unwrap();
+        let client_config = proto::ClientConfig::with_root_certificates(roots.into()).unwrap();
+        let mut client = proto::Endpoint::new(Default::default(), None, false);
+        let mut server =
+            proto::Endpoint::new(Default::default(), Some(server_config.into()), false);
+        let socket = Socket::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()).unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let remote = peer.local_addr().unwrap();
+        let local = socket.local_addr().unwrap();
+
+        // The response arrives before the default 30s idle deadline, but the driver runs late.
+        let start = Instant::now();
+        let received = start + Duration::from_secs(20);
+        let (handle, mut conn) = client
+            .connect(start, client_config, remote, "localhost")
+            .unwrap();
+        let mut initial = Vec::new();
+        let sent = conn.poll_transmit(start, 1, &mut initial).unwrap();
+        let mut buf = Vec::new();
+        let Some(DatagramEvent::NewConnection(incoming)) = server.handle(
+            received,
+            local,
+            None,
+            sent.ecn,
+            initial.as_slice().into(),
+            &mut buf,
+        ) else {
+            panic!("expected client Initial")
+        };
+        let (_, mut server_conn) = server.accept(incoming, received, &mut buf, None).unwrap();
+        let mut response = Vec::new();
+        let reply = server_conn
+            .poll_transmit(received, 1, &mut response)
+            .unwrap();
+
+        let (tx, rx) = flume::unbounded();
+        // Fill one batch with packets from an unexpected address. Only the last
+        // packet, from the real peer, refreshes the idle timeout.
+        for from in std::iter::repeat_n(local, 100).chain([remote]) {
+            let Some(DatagramEvent::ConnectionEvent(_, event)) = client.handle(
+                received,
+                from,
+                None,
+                reply.ecn,
+                response.as_slice().into(),
+                &mut buf,
+            ) else {
+                panic!("expected routed packet")
+            };
+            tx.send(ConnectionEvent::Proto(event)).unwrap();
+        }
+        let inner = ConnectionInner::new(handle, conn, socket, flume::unbounded().0, rx);
+        let (state, failure) = inner.handle_timeout(start + Duration::from_secs(35));
+        assert_eq!(failure, None);
+        assert!(!state.conn.is_closed());
+        assert_eq!(state.conn.stats().udp_rx.datagrams, 1);
+        drop(state);
+
+        // With no further traffic the connection must still expire.
+        let (state, _) = inner.handle_timeout(start + Duration::from_secs(600));
+        assert!(state.conn.is_drained());
+    }
 
     #[compio_macros::test]
     async fn cancelled_connection_driver_releases_its_endpoint_entry() {
