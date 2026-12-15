@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "quic"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "anyhow",
  "async-io",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "quic-proto"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "arbitrary",
  "assert_matches",
