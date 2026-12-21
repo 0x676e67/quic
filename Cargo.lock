@@ -666,9 +666,9 @@ dependencies = [
 
 [[package]]
 name = "compio-driver"
-version = "0.12.5"
+version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "293e8086a35f52b5002402937cf4e69b5e414917e511c29c5e7ba2cebe6ef7b3"
+checksum = "9fce3d143e0e4ffc605b686337664610502ae3415675e796141b946324b06f26"
 dependencies = [
  "bitflags",
  "cfg_aliases",
