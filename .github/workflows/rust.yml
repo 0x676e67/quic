@@ -52,7 +52,9 @@ jobs:
           mem: 4096
           copyback: false
           prepare: |
-            source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
+            set -e
+            curl -fsSL https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install --output "$HOME/sh.rust-web-install"
+            . "$HOME/sh.rust-web-install"
             echo "~~~~ rustc --version ~~~~"
             rustc --version
             echo "~~~~ Solaris-version ~~~~"
