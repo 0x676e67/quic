@@ -52,7 +52,9 @@ jobs:
           mem: 4096
           copyback: false
           prepare: |
-            source <(curl -s https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install)
+            set -e
+            curl -fsSL https://raw.githubusercontent.com/psumbera/solaris-rust/refs/heads/main/sh.rust-web-install --output "$HOME/sh.rust-web-install"
+            . "$HOME/sh.rust-web-install"
             echo "~~~~ rustc --version ~~~~"
             rustc --version
             echo "~~~~ Solaris-version ~~~~"
@@ -207,7 +209,7 @@ jobs:
           ! wasm-tools print --skeleton target/wasm32-unknown-unknown/debug/quic.wasm | grep 'import "env"'
 
       # Match the version of wasm-bindgen used in `Cargo.lock`
-      - run: cargo binstall wasm-bindgen-cli@0.2.129 --locked --no-confirm
+      - run: cargo binstall wasm-bindgen-cli@0.2.130 --locked --no-confirm
       - run: cargo test --locked -p quic-proto --target wasm32-unknown-unknown
 
   msrv:

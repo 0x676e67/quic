@@ -1206,8 +1206,7 @@ pub enum ConnectionError {
     /// The local application closed the connection
     #[error("closed")]
     LocallyClosed,
-    /// The connection could not be created because not enough of the CID space
-    /// is available
+    /// The connection could not be created or continued because no new CID could be allocated
     ///
     /// Try using longer connection IDs.
     #[error("CIDs exhausted")]
