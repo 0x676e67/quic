@@ -104,7 +104,7 @@ futures-io = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 rustc-hash = { workspace = true }
 pin-project-lite = { workspace = true }
-proto = { package = "quic-proto", path = "../quic-proto", version = "0.12.2", default-features = false }
+proto = { package = "quic-proto", path = "../quic-proto", version = "0.12.3", default-features = false }
 rustls = { workspace = true, optional = true }
 rustls-native-certs = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
